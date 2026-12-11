@@ -8,7 +8,7 @@ import { getSqlServerClient, mssql } from '../utils/sqlServer';
 export const DB_SCHEMA = 'os_manutencao';
 
 /** one value per loop executor registered in index.ts */
-export type SyncJobType = 'sync-messages' | 'process-messages';
+export type SyncJobType = 'sync-messages' | 'process-messages' | 'send-labor';
 
 // ----------------------------------------------------------------------
 

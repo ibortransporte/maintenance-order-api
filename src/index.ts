@@ -1,5 +1,6 @@
 import { ENV } from './env';
 import { processMessages } from './services/process-messages';
+import { sendLabor } from './services/send-labor';
 import { syncMessages } from './services/sync-messages';
 import { createLoopExecutor } from './utils/loopExecutor';
 
@@ -35,12 +36,24 @@ const messagesProcess = createLoopExecutor({
   intervalMs: 2 * 60_000,
 });
 
+// phase 3: does nothing while PROTHEUS_ENABLED=false
+const laborSend = createLoopExecutor({
+  id: 'send-labor',
+  fn: sendLabor,
+  timeoutMs: 10 * 60_000,
+  intervalMs: 2 * 60_000,
+});
+
 // ----------------------------------------------------------------------
 
 // waits for the running execution so a run is not cut halfway
 const shutdown = async (signal: string) => {
   console.info(`[Fluxu] ${signal} received, shutting down...`);
-  await Promise.all([messagesSync.stop(), messagesProcess.stop()]);
+  await Promise.all([
+    messagesSync.stop(),
+    messagesProcess.stop(),
+    laborSend.stop(),
+  ]);
   process.exit(0);
 };
 process.on('SIGTERM', () => void shutdown('SIGTERM'));

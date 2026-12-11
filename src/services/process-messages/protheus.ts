@@ -31,7 +31,7 @@ export const getFleet = async (): Promise<Map<string, string[]>> => {
 };
 
 /**
- * Open O.S. of the service (PV0001) for the assets, created up to the day of
+ * Open (released, TJ_SITUACA = L, as the WS requires) O.S. of the service (PV0001) for the assets, created up to the day of
  * the event. The Treviso plate often has 2 open PV0001 and the manual process
  * points both, so all of them are returned.
  */
@@ -62,7 +62,7 @@ export const getOpenOrders = async ({
       AND RTRIM(TJ_CODBEM) IN (${params.join(', ')})
       AND RTRIM(TJ_SERVICO) = @service
       AND TJ_TERMINO <> 'S'
-      AND TJ_SITUACA <> 'C'
+      AND TJ_SITUACA = 'L'
       AND TJ_DTORIGI <= @until
     ORDER BY TJ_ORDEM
   `);

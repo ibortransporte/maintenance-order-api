@@ -35,7 +35,21 @@ const envs = z
     PLATE_READER_URL: z.url().default('http://plate-reader:8000'),
     OPENAI_API_KEY: z.string().optional(),
     OPENAI_MODEL: z.string().nonempty().default('gpt-5-mini'),
+    //
+    // phase 3: send the labor entries to the Protheus WS (MNTAPIMO)
+    PROTHEUS_ENABLED: z.enum(['true', 'false']).default('false'),
+    PROTHEUS_REST_URL: z.url().default('http://192.168.2.45:8101/rest'),
+    PROTHEUS_REST_USER: z.string().optional(),
+    PROTHEUS_REST_PASSWORD: z.string().optional(),
+    PROTHEUS_TENANT_ID: z.string().nonempty().default('01,0101'),
+    LABOR_NOTE: z.string().default('Apontado via bot WhatsApp'),
   })
+  .refine(
+    (env) =>
+      env.PROTHEUS_ENABLED === 'false' ||
+      (env.PROTHEUS_REST_USER && env.PROTHEUS_REST_PASSWORD),
+    'PROTHEUS_ENABLED=true needs PROTHEUS_REST_USER and PROTHEUS_REST_PASSWORD',
+  )
   .parse(process.env);
 
 export const ENV = {
@@ -65,4 +79,11 @@ export const ENV = {
   PLATE_READER_URL: envs.PLATE_READER_URL.replace(/\/+$/, ''),
   OPENAI_API_KEY: envs.OPENAI_API_KEY || null,
   OPENAI_MODEL: envs.OPENAI_MODEL,
+  //
+  PROTHEUS_ENABLED: envs.PROTHEUS_ENABLED === 'true',
+  PROTHEUS_REST_URL: envs.PROTHEUS_REST_URL.replace(/\/+$/, ''),
+  PROTHEUS_REST_USER: envs.PROTHEUS_REST_USER ?? '',
+  PROTHEUS_REST_PASSWORD: envs.PROTHEUS_REST_PASSWORD ?? '',
+  PROTHEUS_TENANT_ID: envs.PROTHEUS_TENANT_ID,
+  LABOR_NOTE: envs.LABOR_NOTE,
 };
