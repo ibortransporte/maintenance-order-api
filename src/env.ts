@@ -42,6 +42,11 @@ const envs = z
     PROTHEUS_REST_USER: z.string().optional(),
     PROTHEUS_REST_PASSWORD: z.string().optional(),
     PROTHEUS_TENANT_ID: z.string().nonempty().default('01,0101'),
+    // the service name (mntapimo) comes before the PATH of the WSMETHOD
+    PROTHEUS_LABOR_PATH: z
+      .string()
+      .nonempty()
+      .default('mntapimo/api/custom/mnt/v1/apontamentos-mo'),
     LABOR_NOTE: z.string().default('Apontado via bot WhatsApp'),
   })
   .refine(
@@ -85,5 +90,6 @@ export const ENV = {
   PROTHEUS_REST_USER: envs.PROTHEUS_REST_USER ?? '',
   PROTHEUS_REST_PASSWORD: envs.PROTHEUS_REST_PASSWORD ?? '',
   PROTHEUS_TENANT_ID: envs.PROTHEUS_TENANT_ID,
+  PROTHEUS_LABOR_PATH: envs.PROTHEUS_LABOR_PATH.replace(/^\/+/, ''),
   LABOR_NOTE: envs.LABOR_NOTE,
 };

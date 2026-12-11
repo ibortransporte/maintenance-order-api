@@ -127,7 +127,7 @@ export const getEmployeeIntervals = async ({
 
 // ----------------------------------------------------------------------
 
-/** POST MNTAPIMO. The WS answers HTTP 200 with ok true/false. */
+/** POST {PROTHEUS_REST_URL}/mntapimo/api/custom/mnt/v1/apontamentos-mo. The WS answers HTTP 200 with ok true/false. */
 export const sendLaborToWs = async ({
   ordem,
   plano,
@@ -164,7 +164,7 @@ export const sendLaborToWs = async ({
 
   const response = WsResponseSchema.parse(
     await httpJson({
-      url: `${ENV.PROTHEUS_REST_URL}/api/custom/mnt/v1/apontamentos-mo`,
+      url: `${ENV.PROTHEUS_REST_URL}/${ENV.PROTHEUS_LABOR_PATH}`,
       method: 'POST',
       headers: {
         authorization: `Basic ${auth}`,
