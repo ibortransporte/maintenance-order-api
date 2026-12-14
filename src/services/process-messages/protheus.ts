@@ -5,6 +5,9 @@ import { getSqlServerClient, mssql } from '../../utils/sqlServer';
 
 // Read-only queries on Protheus (MNT). Writing goes through the WS ExecAuto
 // (phase 3) — never UPDATE/INSERT here: the X3_VALID of STL only run there.
+// NOLOCK: a long Protheus transaction (e.g. O.S. closed in batch) locks STJ010
+// for minutes and the classification timed out. send-labor rechecks the O.S.
+// with committed reads before writing.
 
 export type OpenOrder = { filial: string; ordem: string };
 
@@ -18,7 +21,7 @@ export const getFleet = async (): Promise<Map<string, string[]>> => {
     codbem: string;
   }>(`
     SELECT RTRIM(T9_PLACA) AS plate, RTRIM(T9_CODBEM) AS codbem
-    FROM PROTHEUS.dbo.ST9010
+    FROM PROTHEUS.dbo.ST9010 WITH (NOLOCK)
     WHERE D_E_L_E_T_ = ' ' AND RTRIM(T9_PLACA) <> ''
   `);
 
@@ -57,7 +60,7 @@ export const getOpenOrders = async ({
 
   const result = await request.query<OpenOrder>(`
     SELECT RTRIM(TJ_FILIAL) AS filial, RTRIM(TJ_ORDEM) AS ordem
-    FROM PROTHEUS.dbo.STJ010
+    FROM PROTHEUS.dbo.STJ010 WITH (NOLOCK)
     WHERE D_E_L_E_T_ = ' '
       AND RTRIM(TJ_CODBEM) IN (${params.join(', ')})
       AND RTRIM(TJ_SERVICO) = @service
@@ -90,7 +93,7 @@ export const getOrdersWithLabor = async ({
 
   const result = await request.query<{ ordem: string }>(`
     SELECT DISTINCT RTRIM(TL_ORDEM) AS ordem
-    FROM PROTHEUS.dbo.STL010
+    FROM PROTHEUS.dbo.STL010 WITH (NOLOCK)
     WHERE D_E_L_E_T_ = ' '
       AND TL_TIPOREG = 'M'
       AND RTRIM(TL_CODIGO) = @codfunc
