@@ -1,5 +1,6 @@
 import { ENV } from '../../env';
 import { errorParser, FluxuError } from '../../utils/error';
+import { normalizePhone } from '../../utils/phone';
 import { saveSyncJobs } from '../common';
 import { classifyMessage, matchFleet, plateFromText } from './classify';
 import { readPlate } from './plateReader';
@@ -23,7 +24,14 @@ const NO_START_MINUTES = 1;
 type Outcome = { update: MessageUpdate; entries: LaborEntry[] };
 
 // in dry run nothing is saved, so starts of this run are kept here to pair
-const dryRunStarts: { id: string; plate: string; sentAt: Date }[] = [];
+const dryRunStarts: (Start & { plate: string })[] = [];
+
+type Start = {
+  id: string;
+  sentAt: Date;
+  senderName: string | null;
+  senderPhone: string | null;
+};
 
 // ----------------------------------------------------------------------
 
@@ -78,8 +86,11 @@ export const processMessages = async () => {
 
 // ----------------------------------------------------------------------
 
-/** Errors of one message do not stop the others: the message goes to "error". */
-const processOne = async (
+/**
+ * Errors of one message do not stop the others: the message goes to "error".
+ * Exported for src/scripts/testar-fase2.ts (replay in dry run).
+ */
+export const processOne = async (
   message: PendingMessage,
   fleet: Map<string, string[]>,
 ) => {
@@ -111,6 +122,8 @@ const processOne = async (
         id: message.sync_message_id,
         plate: outcome.update.plate,
         sentAt: message.sent_at,
+        senderName: message.sender_name,
+        senderPhone: message.sender_phone,
       });
     }
     return;
@@ -130,8 +143,8 @@ const decide = async (
   const classification = classifyMessage({
     contentType: message.content_type,
     text: message.text,
-    senderName: message.sender_name,
-    eventSenders: ENV.EVENT_SENDERS,
+    senderPhone: message.sender_phone,
+    ignoredSenders: ENV.IGNORED_SENDERS,
   });
   if (classification.kind === 'ignored') {
     return {
@@ -204,11 +217,31 @@ const decide = async (
     start?.sentAt ??
     new Date(message.sent_at.getTime() - NO_START_MINUTES * 60_000);
 
-  // 6) O.S. already pointed by hand are kept as "skipped" (comparison, no duplicate)
-  const withLabor = await getOrdersWithLabor({
-    orders,
-    codfunc: ENV.LABOR_CODFUNC,
-  });
+  // 6) employee: who started the service; without a start, who finished it.
+  // Both senders must be in SENDER_EMPLOYEES (a new supervisor's "Liberado"
+  // must not close a mechanic's start): otherwise review, never another employee.
+  const finisher = {
+    senderName: message.sender_name,
+    senderPhone: message.sender_phone,
+  };
+  const unknown = [finisher, start].find(
+    (sender) => sender && !employeeOf(sender.senderPhone),
+  );
+  const codfunc = employeeOf((start ?? finisher).senderPhone);
+  if (unknown || !codfunc) {
+    const who = unknown ?? finisher;
+    return {
+      update: {
+        ...base,
+        status: 'review',
+        review_reason: `sender without employee: ${who.senderName ?? '-'} (${who.senderPhone ?? '-'})`,
+      },
+      entries: [],
+    };
+  }
+
+  // 7) O.S. already pointed by hand are kept as "skipped" (comparison, no duplicate)
+  const withLabor = await getOrdersWithLabor({ orders, codfunc });
 
   const entries: LaborEntry[] = orders.map((order) => ({
     end_message_id: message.sync_message_id,
@@ -216,7 +249,7 @@ const decide = async (
     plate: plate.plate as string,
     filial: order.filial,
     ordem: order.ordem,
-    codfunc: ENV.LABOR_CODFUNC,
+    codfunc,
     start_at: startAt,
     end_at: message.sent_at,
     status: withLabor.has(order.ordem) ? 'skipped' : 'ready',
@@ -251,10 +284,10 @@ const resolvePlate = async (
   };
 };
 
-const findStart = async (
-  plate: string,
-  endAt: Date,
-): Promise<{ id: string; sentAt: Date } | null> => {
+const employeeOf = (phone: string | null): string | null =>
+  phone ? (ENV.SENDER_EMPLOYEES.get(normalizePhone(phone)) ?? null) : null;
+
+const findStart = async (plate: string, endAt: Date): Promise<Start | null> => {
   if (ENV.PROCESS_DRY_RUN) {
     const minAt = endAt.getTime() - START_WINDOW_HOURS * 3600_000;
     const found = dryRunStarts
@@ -265,7 +298,7 @@ const findStart = async (
       .at(-1);
     if (found) {
       dryRunStarts.splice(dryRunStarts.indexOf(found), 1);
-      return { id: found.id, sentAt: found.sentAt };
+      return found;
     }
   }
   const row = await findStartMessage({
@@ -273,7 +306,14 @@ const findStart = async (
     endAt,
     windowHours: START_WINDOW_HOURS,
   });
-  return row ? { id: row.sync_message_id, sentAt: row.sent_at } : null;
+  return row
+    ? {
+        id: row.sync_message_id,
+        sentAt: row.sent_at,
+        senderName: row.sender_name,
+        senderPhone: row.sender_phone,
+      }
+    : null;
 };
 
 const log = (message: PendingMessage, { update, entries }: Outcome) => {
@@ -286,7 +326,8 @@ const log = (message: PendingMessage, { update, entries }: Outcome) => {
     update.review_reason ?? '',
     entries
       .map(
-        (e) => `${e.ordem}(${e.status} ${hhmm(e.start_at)}-${hhmm(e.end_at)})`,
+        (e) =>
+          `${e.ordem}/${e.codfunc}(${e.status} ${hhmm(e.start_at)}-${hhmm(e.end_at)})`,
       )
       .join(' '),
     update.error ? `ERROR ${update.error.slice(0, 200)}` : '',

@@ -13,6 +13,7 @@ export type PendingMessage = {
   content_type: string;
   text: string | null;
   sender_name: string | null;
+  sender_phone: string | null;
   file_id: string | null;
   sent_at: Date;
   status: MessageStatus;
@@ -54,13 +55,20 @@ export const listMessagesToProcess = async (
   const request = client.request();
   request.input('from', mssql.DateTime2, from ?? new Date(0));
   const result = await request.query<PendingMessage>(`
-    SELECT sync_message_id, content_type, text, sender_name, file_id, sent_at,
+    SELECT sync_message_id, content_type, text, sender_name, sender_phone, file_id, sent_at,
            status, plate, plate_source, plate_read, event_type
     FROM INTEGRATION.${DB_SCHEMA}.group_message
     WHERE status IN ('pending', 'waiting') AND is_deleted = 0 AND sent_at >= @from
     ORDER BY sent_at
   `);
   return result.recordset;
+};
+
+export type StartMessage = {
+  sync_message_id: string;
+  sent_at: Date;
+  sender_name: string | null;
+  sender_phone: string | null;
 };
 
 /**
@@ -75,7 +83,7 @@ export const findStartMessage = async ({
   plate: string;
   endAt: Date;
   windowHours: number;
-}): Promise<{ sync_message_id: string; sent_at: Date } | null> => {
+}): Promise<StartMessage | null> => {
   const client = await getSqlServerClient();
   const request = client.request();
   request.input('plate', mssql.NVarChar(16), plate);
@@ -85,11 +93,8 @@ export const findStartMessage = async ({
     mssql.DateTime2,
     new Date(endAt.getTime() - windowHours * 3600_000),
   );
-  const result = await request.query<{
-    sync_message_id: string;
-    sent_at: Date;
-  }>(`
-    SELECT TOP 1 gm.sync_message_id, gm.sent_at
+  const result = await request.query<StartMessage>(`
+    SELECT TOP 1 gm.sync_message_id, gm.sent_at, gm.sender_name, gm.sender_phone
     FROM INTEGRATION.${DB_SCHEMA}.group_message gm
     WHERE gm.plate = @plate AND gm.event_type = 'start' AND gm.status = 'done'
       AND gm.sent_at < @end AND gm.sent_at >= @start

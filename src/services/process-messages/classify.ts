@@ -1,9 +1,12 @@
+import { normalizePhone } from '../../utils/phone';
+
 // Pure rules of phase 2 — no I/O here, so they are easy to check by hand.
 // Group pattern (07–10/12/2026): photo of the plate + short caption.
 //   "Serviço iniciado" / "Iniciado"        → start
-//   "Liberado" / "Liberado." / "Finalizado..." → end
-// Only from EVENT_SENDERS: "Liberado" from the JF supervisor is the truck
-// released to run, it does not become a labor entry.
+//   "Liberado" / "Finalizado..." / "Serviço finalizado" → end
+// Any sender except IGNORED_SENDERS: "Liberado" from the JF supervisor is the
+// truck released to run, it does not become a labor entry. Who the employee is
+// (SENDER_EMPLOYEES) is decided when the end pairs with the start.
 
 // ----------------------------------------------------------------------
 
@@ -14,28 +17,24 @@ export type Classification =
 
 const START_RE = /^(servico\s+)?iniciad[oa]\b/;
 // anchored at the start on purpose: "Parte dos filtros liberada, ..." is not an end
-const END_RE = /^(liberad[oa]|finalizad[oa])\b/;
+const END_RE = /^(servico\s+)?(liberad[oa]|finalizad[oa])\b/;
 
 export const classifyMessage = ({
   contentType,
   text,
-  senderName,
-  eventSenders,
+  senderPhone,
+  ignoredSenders,
 }: {
   contentType: string;
   text: string | null;
-  senderName: string | null;
-  eventSenders: string[];
+  senderPhone: string | null;
+  ignoredSenders: string[];
 }): Classification => {
   if (contentType !== 'image')
     return { kind: 'ignored', reason: 'not a photo' };
 
-  const sender = normalize(senderName ?? '');
-  if (!eventSenders.some((name) => normalize(name) === sender)) {
-    return {
-      kind: 'ignored',
-      reason: `sender out of the list: ${senderName ?? '-'}`,
-    };
+  if (senderPhone && ignoredSenders.includes(normalizePhone(senderPhone))) {
+    return { kind: 'ignored', reason: 'ignored sender' };
   }
 
   // the caption may come with the plate in front: "TJW6H14 liberado"

@@ -1,7 +1,27 @@
 import { z } from 'zod';
 import * as dotenv from 'dotenv';
+import { normalizePhone } from './utils/phone';
 
 dotenv.config();
+
+// ----------------------------------------------------------------------
+
+/** "phone:codfunc,..." → Map(normalized phone → codfunc). Fails on startup if malformed. */
+const parseSenderEmployees = (value: string): Map<string, string> => {
+  const map = new Map<string, string>();
+  for (const item of value.split(',').map((part) => part.trim())) {
+    if (!item) continue;
+    const [phone, codfunc, ...rest] = item
+      .split(':')
+      .map((part) => part.trim());
+    const normalized = normalizePhone(phone ?? '');
+    if (!normalized || !codfunc || rest.length > 0) {
+      throw new Error(`Invalid SENDER_EMPLOYEES item: "${item}"`);
+    }
+    map.set(normalized, codfunc);
+  }
+  return map;
+};
 
 // ----------------------------------------------------------------------
 
@@ -27,7 +47,14 @@ const envs = z
       (value) => value || undefined,
       z.iso.datetime({ offset: true }).optional(),
     ),
-    EVENT_SENDERS: z.string().default('Posto Remoto,Ian Fernandes'),
+    // phone that sends the start/end photos → employee (TL_CODIGO), "phone:codfunc,..."
+    // An event of a phone out of this list goes to review, never to another employee.
+    SENDER_EMPLOYEES: z.string().default(
+      '553195033842:1002,553284312328:1002,553291425396:1003', // Posto Remoto, Ian, Diego
+    ),
+    // phones whose photos are never events: "Liberado" of the JF supervisor is
+    // the truck released to run, not a labor
+    IGNORED_SENDERS: z.string().default('553299503924'),
     OS_SERVICE: z.string().nonempty().default('PV0001'),
     LABOR_CODFUNC: z.string().nonempty().default('1002'),
     OS_WAIT_HOURS: z.coerce.number().positive().default(24),
@@ -74,8 +101,9 @@ export const ENV = {
   //
   PROCESS_DRY_RUN: envs.PROCESS_DRY_RUN === 'true',
   PROCESS_FROM: envs.PROCESS_FROM ? new Date(envs.PROCESS_FROM) : null,
-  EVENT_SENDERS: envs.EVENT_SENDERS.split(',')
-    .map((name) => name.trim())
+  SENDER_EMPLOYEES: parseSenderEmployees(envs.SENDER_EMPLOYEES),
+  IGNORED_SENDERS: envs.IGNORED_SENDERS.split(',')
+    .map(normalizePhone)
     .filter(Boolean),
   OS_SERVICE: envs.OS_SERVICE,
   LABOR_CODFUNC: envs.LABOR_CODFUNC,
