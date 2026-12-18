@@ -61,7 +61,7 @@ const envs = z
     //
     PLATE_READER_URL: z.url().default('http://plate-reader:8000'),
     OPENAI_API_KEY: z.string().optional(),
-    OPENAI_MODEL: z.string().nonempty().default('gpt-5-mini'),
+    OPENAI_MODEL: z.string().nonempty().default('gpt-5.4-mini'),
     //
     // phase 3: send the labor entries to the Protheus WS (MNTAPIMO)
     PROTHEUS_ENABLED: z.enum(['true', 'false']).default('false'),

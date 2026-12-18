@@ -104,7 +104,7 @@ const readWithOpenAi = async (image: Buffer): Promise<string | null> => {
       headers: { authorization: `Bearer ${ENV.OPENAI_API_KEY}` },
       body: {
         model: ENV.OPENAI_MODEL,
-        reasoning: { effort: 'minimal' },
+        reasoning: { effort: 'none' },
         max_output_tokens: 300,
         store: false,
         input: [

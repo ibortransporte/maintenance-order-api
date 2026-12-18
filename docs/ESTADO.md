@@ -6,7 +6,7 @@
 - Endpoint `WS_APONTAMENTO_MO` validado: grava STL commitada, `TL_REPFIM = S`, `TL_XSTATUS = C` e SD3.
 - DNS público (`1.1.1.1`/`8.8.8.8`) no container: o DNS interno não resolve `cdn.ibor.cloud` (fotos do Sync).
 - Leituras da classificação com `NOLOCK` (commit `c4c7895`), por causa de locks longos na STJ010.
-- 18/12 (em stage, falta deploy): o remetente passa a ser identificado pelo telefone. Aceita qualquer pessoa do grupo menos `IGNORED_SENDERS` (Julio Supervisor JF). O funcionário é o de quem iniciou (`SENDER_EMPLOYEES`: Posto Remoto e Ian → 1002, Diego → 1003); quem iniciou ou quem finalizou sem cadastro → `review`. "Serviço finalizado" passa a contar como fim. Teste: `src/scripts/testar-fase2.ts` (dry run, não grava).
+- 18/12 (commit `5c7f28d`, no ar): o remetente passa a ser identificado pelo telefone. Aceita qualquer pessoa do grupo menos `IGNORED_SENDERS` (Julio Supervisor JF). O funcionário é o de quem iniciou (`SENDER_EMPLOYEES`: Posto Remoto e Ian → 1002, Diego → 1003); quem iniciou ou quem finalizou sem cadastro → `review`. "Serviço finalizado" passa a contar como fim. Teste: `src/scripts/testar-fase2.ts` (dry run, não grava).
 
 ## Falta
 - Acompanhar os primeiros envios (`labor_entry` `sent`/`error`) e conferir a STL.
@@ -15,7 +15,7 @@
 - Combinar com o Lucas a data em que ele para de lançar o 1002 nas PV0001 (em 16/12 às 10:55 ele ainda lançou a RIZ6E38 à mão). Lançamento manual feito depois do bot duplica.
 
 ## Pendências
-- OpenAI (reserva da placa): `gpt-5-mini` responde 404 "deprecated" (teste local, 18/12). Em produção todas as placas vieram do plate-reader até agora; se ele falhar, a mensagem cai em `error`. Trocar `OPENAI_MODEL`.
+- OpenAI (reserva da placa): `gpt-5-mini` foi desativado (404). Trocado por `gpt-5.4-mini` com `reasoning: none` (em stage, falta deploy): 7/7 placas reais certas; nano 1/7, gpt-4.1-mini 3/7, gpt-4o-mini 2/7. ~1.800 tokens por foto (~US$ 0,0014).
 - "Jv" (553288699549) fica sem cadastro (vai para `review`): não deu para confirmar que é o João Vitor 03331.
 - Legenda fora do padrão não vira evento: "Troca do oleo finalizada, possui vazamento..." (RIZ6E38, 16/12) foi `ignored` porque não começa com "finalizado". Decidir se aceita "finalizad" no meio da legenda.
 - RIZ6E38: O.S. 132225 (PV0001) aberta sem mão de obra do 1002; o Lucas lançou só na 132226 e 132227. Perguntar se foi de propósito.
