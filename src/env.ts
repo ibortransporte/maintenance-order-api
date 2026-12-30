@@ -75,7 +75,7 @@ const envs = z
       .nonempty()
       .default('mntapimo/api/custom/mnt/v1/apontamentos-mo'),
     // true = "finalizado" closes the whole O.S. (encerrarOS), not only the labor
-    PROTHEUS_CLOSE_ORDER: z.enum(['true', 'false']).default('false'),
+    PROTHEUS_CLOSE_ORDER: z.enum(['true', 'false']).default('true'),
     // refusals of the WS before the entry goes to "error"
     SEND_MAX_ATTEMPTS: z.coerce.number().int().positive().default(10),
     LABOR_NOTE: z.string().default('Apontado via bot WhatsApp'),
