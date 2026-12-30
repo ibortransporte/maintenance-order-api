@@ -96,7 +96,7 @@ export const findStartMessage = async ({
   const result = await request.query<StartMessage>(`
     SELECT TOP 1 gm.sync_message_id, gm.sent_at, gm.sender_name, gm.sender_phone
     FROM INTEGRATION.${DB_SCHEMA}.group_message gm
-    WHERE gm.plate = @plate AND gm.event_type = 'start' AND gm.status = 'done'
+    WHERE gm.plate = @plate AND gm.event_type = 'start' AND gm.status IN ('done', 'waiting')
       AND gm.sent_at < @end AND gm.sent_at >= @start
       AND NOT EXISTS (
         SELECT 1 FROM INTEGRATION.${DB_SCHEMA}.labor_entry le
@@ -105,6 +105,49 @@ export const findStartMessage = async ({
     ORDER BY gm.sent_at DESC
   `);
   return result.recordset[0] ?? null;
+};
+
+// ----------------------------------------------------------------------
+
+/** The start was already paired with an end. */
+export const isStartUsed = async (messageId: string): Promise<boolean> => {
+  const client = await getSqlServerClient();
+  const request = client.request();
+  request.input('id', mssql.NVarChar(64), messageId);
+  const result = await request.query(`
+    SELECT TOP 1 1 AS found FROM INTEGRATION.${DB_SCHEMA}.labor_entry
+    WHERE start_message_id = @id
+  `);
+  return result.recordset.length > 0;
+};
+
+/** O.S. (of the list) where the bot pointed the start of the employee. */
+export const getOrdersWithBotStart = async ({
+  orders,
+  codfunc,
+}: {
+  orders: { filial: string; ordem: string }[];
+  codfunc: string;
+}): Promise<Set<string>> => {
+  if (orders.length === 0) return new Set();
+
+  const client = await getSqlServerClient();
+  const request = client.request();
+  request.input('codfunc', mssql.NVarChar(16), codfunc);
+  const conditions = orders.map((order, i) => {
+    request.input(`f${i}`, mssql.NVarChar(8), order.filial);
+    request.input(`o${i}`, mssql.NVarChar(16), order.ordem);
+    return `(le.filial = @f${i} AND le.ordem = @o${i})`;
+  });
+  const result = await request.query<{ ordem: string }>(`
+    SELECT DISTINCT le.ordem
+    FROM INTEGRATION.${DB_SCHEMA}.labor_entry le
+    JOIN INTEGRATION.${DB_SCHEMA}.group_message gm
+      ON gm.sync_message_id = le.end_message_id AND gm.event_type = 'start'
+    WHERE le.codfunc = @codfunc AND le.status IN ('ready', 'sent')
+      AND (${conditions.join(' OR ')})
+  `);
+  return new Set(result.recordset.map((row) => row.ordem));
 };
 
 // ----------------------------------------------------------------------

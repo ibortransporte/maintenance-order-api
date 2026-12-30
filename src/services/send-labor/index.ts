@@ -3,9 +3,12 @@ import { errorParser, FluxuError } from '../../utils/error';
 import { saveSyncJobs } from '../common';
 import {
   getEmployeeIntervals,
+  getOrderLabor,
   getOrderState,
-  hasLabor,
+  getOtherOpenLabor,
   Interval,
+  LaborLine,
+  OrderState,
   sendLaborToWs,
 } from './protheus';
 import { listReadyEntries, ReadyEntry, updateEntry } from './utils';
@@ -15,6 +18,9 @@ import { listReadyEntries, ReadyEntry, updateEntry } from './utils';
 // how far the minute may be moved to find a free slot of the employee
 const MAX_SHIFT_MINUTES = 120;
 const MINUTE = 60_000;
+// wait after each failure: 5, 10, 20, 40, 60, 60... minutes
+const RETRY_BASE_MINUTES = 5;
+const RETRY_MAX_MINUTES = 60;
 
 // ----------------------------------------------------------------------
 
@@ -62,42 +68,65 @@ export const sendLabor = async () => {
 
 /** @returns true when the run should stop (the WS is unreachable) */
 const sendOne = async (entry: ReadyEntry): Promise<boolean> => {
-  const tag = `${entry.plate} ${entry.ordem}`;
+  const tag = `${entry.plate} ${entry.ordem} ${entry.kind}`;
 
-  // 1) O.S. still open (it may have been closed by hand since phase 2)
-  const order = await getOrderState(entry);
-  if (!order || order.termino === 'S' || order.situaca !== 'L') {
-    await updateEntry({
-      id: entry.id,
-      status: 'error',
-      response: { bot: 'O.S. not open anymore', order },
-    });
-    console.warn(`[Fluxu] (sendLabor) ${tag}: O.S. not open, error`);
-    return false;
-  }
-
-  // 2) already pointed (by hand, or a send whose answer was lost)
-  if (await hasLabor(entry)) {
-    await updateEntry({
-      id: entry.id,
-      status: 'skipped',
-      response: { bot: 'O.S. already has labor of the employee' },
-    });
-    console.info(`[Fluxu] (sendLabor) ${tag}: already has labor, skipped`);
-    return false;
-  }
-
-  // 3) free slot of the employee (the WS refuses overlapping hours)
-  const busy = await getEmployeeIntervals({
-    codfunc: entry.codfunc,
-    around: entry.end_at,
+  // 1) what is in Protheus now (the O.S. may have been closed or pointed by hand)
+  const [order, lines] = await Promise.all([
+    getOrderState(entry),
+    getOrderLabor(entry),
+  ]);
+  const plan = planEntry({
+    entry,
+    lines,
+    isOrderOpen: isOpen(order),
+    closeOrder: ENV.PROTHEUS_CLOSE_ORDER,
   });
-  const slot = findFreeSlot(
-    { start: entry.start_at, end: entry.end_at },
-    busy,
-    new Date(),
-  );
-  if (!slot) {
+  if (plan.action === 'finish' || !order) {
+    const { status, reason } =
+      plan.action === 'finish'
+        ? plan
+        : { status: 'error' as const, reason: 'O.S. not found' };
+    await updateEntry({
+      id: entry.id,
+      status,
+      response: { bot: reason, order },
+    });
+    console.info(`[Fluxu] (sendLabor) ${tag}: ${reason}, ${status}`);
+    return false;
+  }
+
+  // one open start per employee: waits (no attempt counted) for the other O.S.
+  if (plan.action !== 'end') {
+    const other = await getOtherOpenLabor(entry);
+    if (other) {
+      const reason = `waiting for the end of the O.S. ${other}`;
+      await updateEntry({
+        id: entry.id,
+        status: 'ready',
+        response: { bot: reason },
+      });
+      console.info(`[Fluxu] (sendLabor) ${tag}: ${reason}`);
+      return false;
+    }
+  }
+
+  // 2) hours to send
+  const now = new Date();
+  let hours: Partial<Interval> | null;
+  if (plan.action === 'end') {
+    hours = { end: plan.end };
+  } else {
+    // the WS refuses overlapping hours of the employee
+    const busy = await getEmployeeIntervals({
+      codfunc: entry.codfunc,
+      around: entry.end_at,
+    });
+    hours =
+      plan.action === 'start'
+        ? { start: findFreeStart(entry.start_at, busy) }
+        : findFreeSlot({ start: entry.start_at, end: entry.end_at }, busy, now);
+  }
+  if (!hours) {
     await updateEntry({
       id: entry.id,
       status: 'error',
@@ -106,49 +135,163 @@ const sendOne = async (entry: ReadyEntry): Promise<boolean> => {
     console.warn(`[Fluxu] (sendLabor) ${tag}: no free slot, error`);
     return false;
   }
+  // the WS refuses the future: next run
+  if ((hours.end ?? hours.start ?? now) > now) return false;
 
-  // 4) send
+  // saved also on failure: recognizes the line if it was written after all
+  const saved = { startAt: hours.start, endAt: hours.end };
+  const closeOrder = entry.kind === 'end' && ENV.PROTHEUS_CLOSE_ORDER;
+
+  // 3) send
   let result: Awaited<ReturnType<typeof sendLaborToWs>>;
   try {
     result = await sendLaborToWs({
       ordem: entry.ordem,
       plano: order.plano,
       codfunc: entry.codfunc,
-      start: slot.start,
-      end: slot.end,
+      ...hours,
+      closeOrder,
     });
   } catch (error) {
-    // network / HTTP error (WS not compiled, auth, timeout): stays ready
+    // network / HTTP error (WS not compiled, auth, timeout): retried without limit
+    const parsed = errorParser(error);
     await updateEntry({
       id: entry.id,
       status: 'ready',
-      response: { bot: 'WS call failed', error: errorParser(error) },
+      response: { bot: 'WS call failed', error: parsed },
+      ...saved,
+      failure: {
+        error: `WS call failed: ${error instanceof Error ? error.message : JSON.stringify(parsed)}`,
+        nextAttemptAt: nextAttemptAt(entry.attempts, now),
+      },
     });
     console.error(`[Fluxu] (sendLabor) ${tag}: WS call failed`, error);
     return true;
   }
 
+  // 4) result; "ok" with the O.S. still open is a failure to close
   const { request, response } = result;
-  const status = response.ok
-    ? 'sent'
-    : response.codigo === 409 // O.S. in use by someone: next run
-      ? 'ready'
-      : 'error';
-  await updateEntry({
-    id: entry.id,
-    status,
-    response: { request, response },
-    startAt: slot.start,
-    endAt: slot.end,
-  });
+  let failure: string | null = null;
+  if (!response.ok) {
+    failure = `${response.codigo ?? '-'} ${response.erros?.join(' | ') ?? response.erro ?? 'refused without message'}`;
+  } else if (
+    closeOrder &&
+    // it is already written: a failed read must not lose the "sent"
+    isOpen(await getOrderState(entry).catch(() => null))
+  ) {
+    failure = 'labor written, but the O.S. is still open';
+  }
+
+  if (!failure) {
+    await updateEntry({
+      id: entry.id,
+      status: 'sent',
+      response: { request, response },
+      ...saved,
+    });
+  } else {
+    // 409 = O.S. in use by someone: retried without limit
+    const isLast =
+      response.codigo !== 409 && entry.attempts + 1 >= ENV.SEND_MAX_ATTEMPTS;
+    await updateEntry({
+      id: entry.id,
+      status: isLast ? 'error' : 'ready',
+      response: { request, response },
+      ...saved,
+      failure: {
+        error: failure,
+        nextAttemptAt: isLast ? null : nextAttemptAt(entry.attempts, now),
+      },
+    });
+  }
+  const sentHours = [hours.start, hours.end]
+    .map((date) => (date ? hhmm(date) : ''))
+    .join('-');
   console.info(
-    `[Fluxu] (sendLabor) ${tag} ${hhmm(slot.start)}-${hhmm(slot.end)}: ${status}` +
-      (response.ok ? '' : ` | ${response.codigo} ${response.erro ?? ''}`),
+    `[Fluxu] (sendLabor) ${tag} ${sentHours}: ` +
+      (failure ? `attempt ${entry.attempts + 1} failed | ${failure}` : 'sent'),
   );
   return false;
 };
 
 // ----------------------------------------------------------------------
+
+export type Plan =
+  /** opens the line, only with the start */
+  | { action: 'start' }
+  /** completes the open line, only with the end */
+  | { action: 'end'; end: Date }
+  /** no start line in the O.S.: the whole line at once */
+  | { action: 'full' }
+  /** nothing to send */
+  | {
+      action: 'finish';
+      status: 'sent' | 'skipped' | 'error';
+      reason: string;
+    };
+
+/** What to do with the entry, given the employee's lines already in the O.S. */
+export const planEntry = ({
+  entry,
+  lines,
+  isOrderOpen,
+  closeOrder,
+}: {
+  entry: Pick<ReadyEntry, 'kind' | 'start_at' | 'end_at' | 'attempts'>;
+  lines: LaborLine[];
+  isOrderOpen: boolean;
+  closeOrder: boolean;
+}): Plan => {
+  const finish = (status: 'sent' | 'skipped' | 'error', reason: string) =>
+    ({ action: 'finish', status, reason }) as const;
+
+  const open = lines.find((line) => !line.end);
+
+  if (entry.kind === 'start') {
+    // the WS wrote it, but the answer was lost
+    if (open && entry.attempts > 0 && sameMinute(open.start, entry.start_at))
+      return finish('sent', 'start found in the O.S.');
+    if (!isOrderOpen) return finish('skipped', 'O.S. closed before the start');
+    return lines.length > 0
+      ? finish('skipped', 'O.S. already has labor of the employee')
+      : { action: 'start' };
+  }
+
+  // end written by a previous attempt (answer lost, or the O.S. did not close)
+  const isWritten =
+    entry.attempts > 0 &&
+    lines.some((line) => line.end && sameMinute(line.end, entry.end_at));
+  if (isWritten && (!isOrderOpen || !closeOrder))
+    return finish('sent', 'end found in the O.S.');
+  if (!isOrderOpen) return finish('error', 'O.S. not open anymore');
+
+  if (open) {
+    // finished within the minute of the start: at least 1 minute
+    const min = new Date(floorMinute(open.start).getTime() + MINUTE);
+    const end = floorMinute(entry.end_at);
+    return { action: 'end', end: end > min ? end : min };
+  }
+  // only the end again: without a start it cannot create a second line
+  if (isWritten) return { action: 'end', end: floorMinute(entry.end_at) };
+  return lines.length > 0
+    ? finish('skipped', 'O.S. already has labor of the employee')
+    : { action: 'full' };
+};
+
+export const nextAttemptAt = (attempts: number, now: Date) =>
+  new Date(
+    now.getTime() +
+      Math.min(RETRY_BASE_MINUTES * 2 ** attempts, RETRY_MAX_MINUTES) * MINUTE,
+  );
+
+/** The start minute, moved to the end of the finished labor that covers it. */
+export const findFreeStart = (wanted: Date, busy: Interval[]): Date =>
+  [...busy]
+    .sort((a, b) => a.start.getTime() - b.start.getTime())
+    .reduce(
+      (start, b) => (b.start <= start && start < b.end ? b.end : start),
+      floorMinute(wanted),
+    );
 
 /**
  * Real interval when it is free; otherwise 1 minute ending at the event,
@@ -177,8 +320,20 @@ export const findFreeSlot = (
       if (isFree(slot)) return slot;
     }
   }
-  return null;
+
+  // waited for a long labor of another O.S.: the minute right after it. It may
+  // be in the future: sendOne leaves it for the next run
+  const start = findFreeStart(real.end, busy);
+  const slot = { start, end: new Date(start.getTime() + MINUTE) };
+  const isTouched = busy.some((b) => slot.start < b.end && b.start < slot.end);
+  return start > real.end && !isTouched ? slot : null;
 };
+
+const isOpen = (order: OrderState | null) =>
+  !!order && order.termino !== 'S' && order.situaca === 'L';
+
+const sameMinute = (a: Date, b: Date) =>
+  floorMinute(a).getTime() === floorMinute(b).getTime();
 
 const floorMinute = (date: Date) =>
   new Date(Math.floor(date.getTime() / MINUTE) * MINUTE);

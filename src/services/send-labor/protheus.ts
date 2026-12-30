@@ -8,6 +8,9 @@ import { getSqlServerClient, mssql } from '../../utils/sqlServer';
 
 export type Interval = { start: Date; end: Date };
 
+/** Labor line of the O.S.; end null = started and not finished yet. */
+export type LaborLine = { start: Date; end: Date | null };
+
 export type OrderState = {
   plano: string;
   situaca: string;
@@ -49,8 +52,8 @@ export const getOrderState = async ({
   return result.recordset[0] ?? null;
 };
 
-/** Labor of the employee in the O.S. (pointed by hand, or a send whose answer was lost). */
-export const hasLabor = async ({
+/** Labor lines of the employee in the O.S. (by hand or by the bot). */
+export const getOrderLabor = async ({
   filial,
   ordem,
   codfunc,
@@ -58,19 +61,63 @@ export const hasLabor = async ({
   filial: string;
   ordem: string;
   codfunc: string;
-}): Promise<boolean> => {
+}): Promise<LaborLine[]> => {
   const client = await getSqlServerClient();
   const request = client.request();
   request.input('filial', mssql.VarChar(8), filial);
   request.input('ordem', mssql.VarChar(16), ordem);
   request.input('codfunc', mssql.VarChar(16), codfunc);
-  const result = await request.query(`
-    SELECT TOP 1 1 AS found FROM PROTHEUS.dbo.STL010
+  const result = await request.query<{
+    dtini: string;
+    hoini: string;
+    dtfim: string;
+    hofim: string;
+  }>(`
+    SELECT TL_DTINICI AS dtini, TL_HOINICI AS hoini, TL_DTFIM AS dtfim, TL_HOFIM AS hofim
+    FROM PROTHEUS.dbo.STL010
     WHERE D_E_L_E_T_ = ' ' AND TL_TIPOREG = 'M'
       AND RTRIM(TL_FILIAL) = @filial AND RTRIM(TL_ORDEM) = @ordem
       AND RTRIM(TL_CODIGO) = @codfunc
   `);
-  return result.recordset.length > 0;
+  return result.recordset.map((row) => {
+    const start = parseProtheus(row.dtini, row.hoini);
+    const end = parseProtheus(row.dtfim, row.hofim);
+    return { start, end: end > start ? end : null }; // blank → Invalid Date → null
+  });
+};
+
+/**
+ * Another open O.S. where the employee started and did not finish yet. While
+ * it exists nothing else is sent for the employee: the WS accepts a whole line
+ * of a second O.S., and then refuses the end of the first one (conflict).
+ */
+export const getOtherOpenLabor = async ({
+  filial,
+  ordem,
+  codfunc,
+}: {
+  filial: string;
+  ordem: string;
+  codfunc: string;
+}): Promise<string | null> => {
+  const client = await getSqlServerClient();
+  const request = client.request();
+  request.input('filial', mssql.VarChar(8), filial);
+  request.input('ordem', mssql.VarChar(16), ordem);
+  request.input('codfunc', mssql.VarChar(16), codfunc);
+  const result = await request.query<{ ordem: string }>(`
+    SELECT TOP 1 RTRIM(TL.TL_ORDEM) AS ordem
+    FROM PROTHEUS.dbo.STL010 TL
+    JOIN PROTHEUS.dbo.STJ010 TJ
+      ON TJ.TJ_FILIAL = TL.TL_FILIAL AND TJ.TJ_ORDEM = TL.TL_ORDEM
+     AND TJ.TJ_PLANO = TL.TL_PLANO AND TJ.D_E_L_E_T_ = ' '
+    WHERE TL.D_E_L_E_T_ = ' ' AND TL.TL_TIPOREG = 'M' AND TL.TL_REPFIM = 'N'
+      AND RTRIM(TL.TL_CODIGO) = @codfunc AND RTRIM(TL.TL_FILIAL) = @filial
+      AND RTRIM(TL.TL_ORDEM) <> @ordem
+      AND TJ.TJ_SITUACA = 'L' AND TJ.TJ_TERMINO <> 'S'
+    ORDER BY TL.TL_DTINICI, TL.TL_HOINICI
+  `);
+  return result.recordset[0]?.ordem ?? null;
 };
 
 /**
@@ -127,33 +174,46 @@ export const getEmployeeIntervals = async ({
 
 // ----------------------------------------------------------------------
 
-/** POST {PROTHEUS_REST_URL}/mntapimo/api/custom/mnt/v1/apontamentos-mo. The WS answers HTTP 200 with ok true/false. */
+/**
+ * POST {PROTHEUS_REST_URL}/{PROTHEUS_LABOR_PATH}. The WS answers HTTP 2xx with ok true/false.
+ * - only start: opens the labor line ("iniciado");
+ * - only end: completes the open line of the employee in the O.S.;
+ * - both: writes the whole line (there was no start line).
+ * closeOrder closes the whole O.S., not only the labor.
+ */
 export const sendLaborToWs = async ({
   ordem,
   plano,
   codfunc,
   start,
   end,
+  closeOrder,
 }: {
   ordem: string;
   plano: string;
   codfunc: string;
-  start: Date;
-  end: Date;
+  start?: Date;
+  end?: Date;
+  closeOrder?: boolean;
 }): Promise<{ request: unknown; response: WsResponse }> => {
   const request = {
     ordem,
     plano,
+    ...(end && { encerrarOS: closeOrder ?? false }),
     apontamentos: [
       {
         funcionario: codfunc,
-        tarefa: '0',
-        dataInicio: format(start, 'yyyy-MM-dd'),
-        horaInicio: format(start, 'HH:mm'),
-        dataFim: format(end, 'yyyy-MM-dd'),
-        horaFim: format(end, 'HH:mm'),
-        usaCalendario: 'N',
-        observacao: ENV.LABOR_NOTE,
+        ...(start && {
+          tarefa: '0',
+          dataInicio: format(start, 'yyyy-MM-dd'),
+          horaInicio: format(start, 'HH:mm'),
+          observacao: ENV.LABOR_NOTE,
+        }),
+        ...(end && {
+          dataFim: format(end, 'yyyy-MM-dd'),
+          horaFim: format(end, 'HH:mm'),
+        }),
+        ...(start && end && { usaCalendario: 'N' }),
       },
     ],
   };
@@ -172,7 +232,7 @@ export const sendLaborToWs = async ({
       },
       body: request,
       timeoutMs: 60_000,
-      // a retry after a timeout could write twice: hasLabor covers the next run
+      // a retry after a timeout could write twice: planEntry covers the next run
       retries: 0,
     }),
   );

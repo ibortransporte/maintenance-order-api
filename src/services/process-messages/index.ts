@@ -7,6 +7,8 @@ import { readPlate } from './plateReader';
 import { getFleet, getOpenOrders, getOrdersWithLabor } from './protheus';
 import {
   findStartMessage,
+  getOrdersWithBotStart,
+  isStartUsed,
   LaborEntry,
   listMessagesToProcess,
   MessageUpdate,
@@ -114,7 +116,8 @@ export const processOne = async (
   log(message, outcome);
   if (ENV.PROCESS_DRY_RUN) {
     if (
-      outcome.update.status === 'done' &&
+      (outcome.update.status === 'done' ||
+        outcome.update.status === 'waiting') &&
       outcome.update.event_type === 'start' &&
       outcome.update.plate
     ) {
@@ -181,8 +184,10 @@ const decide = async (
     };
   }
 
-  // 3) a start only registers the time; the end pairs with it
-  if (eventType === 'start') return { update: base, entries: [] };
+  // 3) a start is sent right away, so the O.S. shows the service in progress
+  if (eventType === 'start') {
+    return decideStart({ message, base, plate: plate.plate, fleet });
+  }
 
   // 4) end: open O.S. of the plate
   const orders = await getOpenOrders({
@@ -241,7 +246,11 @@ const decide = async (
   }
 
   // 7) O.S. already pointed by hand are kept as "skipped" (comparison, no duplicate)
-  const withLabor = await getOrdersWithLabor({ orders, codfunc });
+  // The labor of the bot's own start does not count: send-labor completes it.
+  const [withLabor, withBotStart] = await Promise.all([
+    getOrdersWithLabor({ orders, codfunc }),
+    getOrdersWithBotStart({ orders, codfunc }),
+  ]);
 
   const entries: LaborEntry[] = orders.map((order) => ({
     end_message_id: message.sync_message_id,
@@ -252,9 +261,71 @@ const decide = async (
     codfunc,
     start_at: startAt,
     end_at: message.sent_at,
-    status: withLabor.has(order.ordem) ? 'skipped' : 'ready',
+    status:
+      withLabor.has(order.ordem) && !withBotStart.has(order.ordem)
+        ? 'skipped'
+        : 'ready',
   }));
   return { update: base, entries };
+};
+
+/**
+ * Start event: only the start, in each open O.S. (end_at is not sent). The entry keeps the start message in
+ * end_message_id and start_message_id null, so the start stays free to pair
+ * with the end. A start never goes to review: the end reports the problem.
+ */
+const decideStart = async ({
+  message,
+  base,
+  plate,
+  fleet,
+}: {
+  message: PendingMessage;
+  base: MessageUpdate;
+  plate: string;
+  fleet: Map<string, string[]>;
+}): Promise<Outcome> => {
+  const codfunc = employeeOf(message.sender_phone);
+  // the end may arrive while the start still waits for the O.S.
+  if (!codfunc || (await isStartUsed(message.sync_message_id))) {
+    return { update: base, entries: [] };
+  }
+
+  const orders = await getOpenOrders({
+    codbens: fleet.get(plate) ?? [],
+    service: ENV.OS_SERVICE,
+    until: message.sent_at,
+  });
+  if (orders.length === 0) {
+    const ageHours = (Date.now() - message.sent_at.getTime()) / 3600_000;
+    return {
+      update:
+        ageHours < ENV.OS_WAIT_HOURS
+          ? {
+              ...base,
+              status: 'waiting',
+              review_reason: `no open ${ENV.OS_SERVICE} yet`,
+            }
+          : base,
+      entries: [],
+    };
+  }
+
+  const withLabor = await getOrdersWithLabor({ orders, codfunc });
+  return {
+    update: base,
+    entries: orders.map((order) => ({
+      end_message_id: message.sync_message_id,
+      start_message_id: null,
+      plate,
+      filial: order.filial,
+      ordem: order.ordem,
+      codfunc,
+      start_at: message.sent_at,
+      end_at: message.sent_at,
+      status: withLabor.has(order.ordem) ? 'skipped' : 'ready',
+    })),
+  };
 };
 
 // ----------------------------------------------------------------------

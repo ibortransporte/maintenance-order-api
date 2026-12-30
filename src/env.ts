@@ -74,6 +74,10 @@ const envs = z
       .string()
       .nonempty()
       .default('mntapimo/api/custom/mnt/v1/apontamentos-mo'),
+    // true = "finalizado" closes the whole O.S. (encerrarOS), not only the labor
+    PROTHEUS_CLOSE_ORDER: z.enum(['true', 'false']).default('false'),
+    // refusals of the WS before the entry goes to "error"
+    SEND_MAX_ATTEMPTS: z.coerce.number().int().positive().default(10),
     LABOR_NOTE: z.string().default('Apontado via bot WhatsApp'),
   })
   .refine(
@@ -119,5 +123,7 @@ export const ENV = {
   PROTHEUS_REST_PASSWORD: envs.PROTHEUS_REST_PASSWORD ?? '',
   PROTHEUS_TENANT_ID: envs.PROTHEUS_TENANT_ID,
   PROTHEUS_LABOR_PATH: envs.PROTHEUS_LABOR_PATH.replace(/^\/+/, ''),
+  PROTHEUS_CLOSE_ORDER: envs.PROTHEUS_CLOSE_ORDER === 'true',
+  SEND_MAX_ATTEMPTS: envs.SEND_MAX_ATTEMPTS,
   LABOR_NOTE: envs.LABOR_NOTE,
 };
