@@ -88,8 +88,8 @@ assert.equal(
   statusOf(plan('end', written, { attempts: 1, closeOrder: false })),
   'sent',
 );
-// ... but the O.S. did not close: sends the end again, never a new line
-assert.equal(statusOf(plan('end', written, { attempts: 1 })), 'end');
+// ... but the O.S. did not close: only closes it, never a new line
+assert.equal(statusOf(plan('end', written, { attempts: 1 })), 'close');
 // first attempt: the same minute by hand is not ours
 assert.equal(statusOf(plan('end', written)), 'skipped');
 

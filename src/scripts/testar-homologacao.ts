@@ -1,5 +1,5 @@
 // Start → end → close against the HOMOLOGATION WS, with the client of the bot.
-// Writes in PROTHEUS_H: one O.S. gets labor, another one is closed.
+// Writes in PROTHEUS_H: two O.S. get labor and are closed.
 //
 //   PROTHEUS_REST_URL=http://192.168.2.230:8101/rest PROTHEUS_LABOR_PATH=WS_APONTAMENTO_MO \
 //   TS_NODE_PROJECT=tsconfig.json npx ts-node --transpile-only src/scripts/testar-homologacao.ts
@@ -89,6 +89,7 @@ const main = async () => {
     end: minutesAgo(5),
     closeOrder: true,
   });
+  await send('5) só encerrar a A, já finalizada', a, { closeOrder: true });
 };
 
 main()

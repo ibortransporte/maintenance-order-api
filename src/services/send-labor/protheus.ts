@@ -178,7 +178,8 @@ export const getEmployeeIntervals = async ({
  * POST {PROTHEUS_REST_URL}/{PROTHEUS_LABOR_PATH}. The WS answers HTTP 2xx with ok true/false.
  * - only start: opens the labor line ("iniciado");
  * - only end: completes the open line of the employee in the O.S.;
- * - both: writes the whole line (there was no start line).
+ * - both: writes the whole line (there was no start line);
+ * - none, with closeOrder: only closes the O.S. (the labor is already written).
  * closeOrder closes the whole O.S., not only the labor.
  */
 export const sendLaborToWs = async ({
@@ -199,7 +200,7 @@ export const sendLaborToWs = async ({
   const request = {
     ordem,
     plano,
-    ...(end && { encerrarOS: closeOrder ?? false }),
+    ...((end || closeOrder) && { encerrarOS: closeOrder ?? false }),
     apontamentos: [
       {
         funcionario: codfunc,

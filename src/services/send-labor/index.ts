@@ -96,7 +96,7 @@ const sendOne = async (entry: ReadyEntry): Promise<boolean> => {
   }
 
   // one open start per employee: waits (no attempt counted) for the other O.S.
-  if (plan.action !== 'end') {
+  if (plan.action === 'start' || plan.action === 'full') {
     const other = await getOtherOpenLabor(entry);
     if (other) {
       const reason = `waiting for the end of the O.S. ${other}`;
@@ -115,6 +115,8 @@ const sendOne = async (entry: ReadyEntry): Promise<boolean> => {
   let hours: Partial<Interval> | null;
   if (plan.action === 'end') {
     hours = { end: plan.end };
+  } else if (plan.action === 'close') {
+    hours = {};
   } else {
     // the WS refuses overlapping hours of the employee
     const busy = await getEmployeeIntervals({
@@ -221,6 +223,8 @@ export type Plan =
   | { action: 'start' }
   /** completes the open line, only with the end */
   | { action: 'end'; end: Date }
+  /** the end is already written, only the O.S. is still open */
+  | { action: 'close' }
   /** no start line in the O.S.: the whole line at once */
   | { action: 'full' }
   /** nothing to send */
@@ -271,8 +275,8 @@ export const planEntry = ({
     const end = floorMinute(entry.end_at);
     return { action: 'end', end: end > min ? end : min };
   }
-  // only the end again: without a start it cannot create a second line
-  if (isWritten) return { action: 'end', end: floorMinute(entry.end_at) };
+  // the labor is written, only the O.S. did not close
+  if (isWritten) return { action: 'close' };
   return lines.length > 0
     ? finish('skipped', 'O.S. already has labor of the employee')
     : { action: 'full' };
